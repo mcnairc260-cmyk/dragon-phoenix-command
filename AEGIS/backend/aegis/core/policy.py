@@ -179,6 +179,8 @@ class Limits(Model):
     max_depth: int | None = Field(default=None, ge=0)
     max_identical_actions: int | None = Field(default=None, ge=1)
     max_execution_seconds: int | None = Field(default=None, ge=1, le=300)
+    max_model_seconds: int | None = Field(default=None, ge=1, le=900)
+    """The time for one model call. Models need more time than commands."""
     max_output_bytes: int | None = Field(default=None, ge=1, le=1_000_000)
     max_write_bytes: int | None = Field(default=None, ge=1)
     max_spend_usd_per_session: Money | None = None
@@ -273,6 +275,9 @@ class UsageFacts:
     request_cost_usd: Decimal = Decimal(0)
     request_tokens: int = 0
     exceeded_budgets: tuple[str, ...] = ()
+    budgets_apply: bool = False
+    price_unknown: bool = False
+    """The action costs money, but AEGIS does not know how much."""
 
 
 @dataclass(frozen=True)
@@ -404,7 +409,7 @@ def action_matches(patterns: Iterable[str], action_type: str) -> bool:
     return any(p in ("*", action_type, prefix) for p in patterns)
 
 
-def _conditions_hold(
+def conditions_hold(
     when: Conditions, action: ResolvedAction, ctx: Context, sensitivity: Sensitivity, *, fuzzy: bool
 ) -> bool:
     params = action.parsed.params
@@ -447,7 +452,7 @@ def _conditions_hold(
         or len(params.content.encode("utf-8")) <= when.write_bytes_over
     ):
         return False
-    if when.side_effect is not None and action.parsed.spec.side_effect != when.side_effect:
+    if when.side_effect is not None and action.side_effect != when.side_effect:
         return False
     if when.outbound is not None and action.parsed.spec.outbound != when.outbound:
         return False
@@ -474,7 +479,7 @@ def rule_matches(
     # A rule that restricts ignores letter case, so SECRETS/ cannot slip past secrets/. A rule
     # that allows must match exactly.
     fuzzy = rule.effect is not Outcome.ALLOW
-    return matches_any(rule.resources, resource, fuzzy=fuzzy) and _conditions_hold(
+    return matches_any(rule.resources, resource, fuzzy=fuzzy) and conditions_hold(
         rule.when, action, ctx, sensitivity, fuzzy=fuzzy
     )
 
@@ -615,6 +620,18 @@ def _limit_reasons(action: ResolvedAction, ctx: Context, limits: Limits) -> list
                 ReasonCode.BUDGET_EXCEEDED, Outcome.DENY, f"This call could pass the budget {b}."
             )
             for b in usage.exceeded_budgets
+        )
+    if usage.price_unknown and (
+        usage.budgets_apply
+        or limits.max_spend_usd_per_session is not None
+        or limits.max_spend_usd_per_day is not None
+    ):
+        out.append(
+            Reason(
+                ReasonCode.PRICE_UNKNOWN,
+                Outcome.DENY,
+                "AEGIS does not know the price of this model, so it cannot keep the spending limit.",
+            )
         )
     return out
 

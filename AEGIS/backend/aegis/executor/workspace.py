@@ -15,16 +15,20 @@ import secrets
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from aegis.core.permits import Precondition
 from aegis.core.resources import canonical_path
+from aegis.core.visibility import View, VisibleFiles
 
 from .errors import AdapterError
 
 SANDBOX_UID = 10001
 MAX_HASH_BYTES = 50_000_000
 MAX_ENTRIES = 1000
+MAX_FILES = 50_000
+MAX_COVERS = 200
 _AGENT = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
@@ -35,6 +39,16 @@ def sandbox_user() -> tuple[int, int]:
     if os.geteuid() == 0:
         return SANDBOX_UID, SANDBOX_UID
     return os.geteuid(), os.getegid()
+
+
+@dataclass(frozen=True)
+class Hidden:
+    """What the sandbox must cover before a command starts."""
+
+    files: tuple[str, ...] = ()
+    folders: tuple[str, ...] = ()
+    count: int = 0
+    """All hidden files, also the ones inside a covered folder."""
 
 
 class Workspace:
@@ -189,13 +203,71 @@ class Workspace:
                 seen += 1
                 with contextlib.suppress(OSError):
                     total += os.lstat(os.path.join(folder, name)).st_size
-                if total > self.max_bytes or seen > 50_000:
+                if total > self.max_bytes or seen > MAX_FILES:
                     return max(total, self.max_bytes + 1)
         return total
 
     def check_space(self, extra: int = 0) -> None:
         if self.size() + extra > self.max_bytes:
             raise AdapterError("WORKSPACE_FULL", "The workspace is full.", started=False)
+
+    def hidden(self, files: VisibleFiles) -> Hidden:
+        """Find every file that the agent may not read freely.
+
+        A folder is covered as a whole when no file in it is visible.
+        """
+        view = View(files)
+        states = {str(self.path): view.start}
+        hidden: list[str] = []
+        closed: set[str] = set()
+        """Folders that the rules hide by name."""
+        open_folders = {""}
+        seen = 0
+        for folder, folders, names in os.walk(self.path, onerror=_unreadable, followlinks=False):
+            state = states.pop(folder)
+            prefix = os.path.relpath(folder, self.path) + "/"
+            prefix = "" if prefix == "./" else prefix
+            for name in folders:
+                child = view.feed(state, name)
+                if not view.shows(child):
+                    closed.add(prefix + name)
+                states[os.path.join(folder, name)] = view.feed(child, "/")
+            for name in names:
+                seen += 1
+                if seen > MAX_FILES:
+                    raise AdapterError(
+                        "WORKSPACE_FULL", "The workspace has too many files.", started=False
+                    )
+                if view.shows(view.feed(state, name)):
+                    open_folders.update(_parents(prefix))
+                    continue
+                with contextlib.suppress(FileNotFoundError):
+                    # A link is no way around: its target is covered too, or it is visible.
+                    if stat.S_ISREG(os.lstat(os.path.join(folder, name)).st_mode):
+                        hidden.append(prefix + name)
+        single: list[str] = []
+        whole: set[str] = set()
+        for path in hidden:
+            top = next((p for p in _parents(path) if p in closed and p not in open_folders), None)
+            if top is None:
+                single.append(path)
+            else:
+                whole.add(top)
+        for path in (*single, *whole):
+            if not path.isprintable():
+                raise AdapterError(
+                    "FILE_NAME_UNSAFE",
+                    "A hidden file has a name with special characters. Rename it first.",
+                    started=False,
+                )
+        if len(single) + len(whole) > MAX_COVERS:
+            raise AdapterError(
+                "TOO_MANY_HIDDEN_FILES",
+                f"The policy hides {len(hidden)} files in too many places, so AEGIS cannot cover "
+                "them all. Put them in one folder, or allow the agent to read them.",
+                started=False,
+            )
+        return Hidden(tuple(sorted(single)), tuple(sorted(whole)), len(hidden))
 
     # --- Changing
 
@@ -259,3 +331,18 @@ class Workspace:
         with self._folder(folder) as fd:
             os.unlink(name, dir_fd=fd)
         return {"deleted": True, "bytes": before.size, "sha256": before.sha256}
+
+
+def _unreadable(exc: OSError) -> None:
+    if not isinstance(exc, FileNotFoundError):  # a folder that is gone hides nothing
+        raise AdapterError(
+            "WORKSPACE_UNREADABLE",
+            "AEGIS cannot look into every folder, so it cannot cover hidden files.",
+            started=False,
+        ) from exc
+
+
+def _parents(path: str) -> list[str]:
+    """All folders above a path, from the top: ``a/b/c.txt`` gives ``a`` and ``a/b``."""
+    parts = path.split("/")[:-1]
+    return ["/".join(parts[: i + 1]) for i in range(len(parts))]

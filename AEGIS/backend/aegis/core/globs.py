@@ -12,6 +12,7 @@ Matching walks the text once and never goes back, so a hostile pattern or text c
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
 from functools import lru_cache
 
 MAX_PATTERN = 512
@@ -47,67 +48,92 @@ def _tokens(pattern: str) -> list[object]:
     return out
 
 
-class _Matcher:
-    """Each bit of ``states`` is one position in the pattern that the text can be at."""
+class PatternSet:
+    """Many patterns at once.
 
-    __slots__ = ("any", "end", "folders", "literal", "loose", "optional", "star")
+    Each bit of a state is one position in one pattern that the text can be at. ``feed`` can take
+    a path piece by piece, so the names in one folder share the work for the folder.
+    """
 
-    def __init__(self, pattern: str) -> None:
-        self.literal: dict[str, int] = {}
-        self.any = self.star = self.loose = self.folders = 0
-        tokens = _tokens(pattern)
-        for position, token in enumerate(tokens):
-            bit = 1 << position
-            if token is _GLOBSTAR:
-                self.loose |= bit
-            elif token is _FOLDERS:
-                self.loose |= bit
-                self.folders |= bit
-            elif token is _STAR:
-                self.star |= bit
-            elif token is _ANY:
-                self.any |= bit
-            else:
-                self.literal[str(token)] = self.literal.get(str(token), 0) | bit
-        self.optional = self.star | self.loose
-        self.end = 1 << len(tokens)
+    __slots__ = (
+        "_any",
+        "_ends",
+        "_folders",
+        "_fuzzy",
+        "_literal",
+        "_loose",
+        "_optional",
+        "_star",
+        "start",
+    )
 
-    def match(self, text: str) -> bool:
-        states = 1
-        states |= (states & self.optional) << 1
-        for char in text:
-            step = states & self.literal.get(char, 0)
-            stay = states & self.loose
+    def __init__(self, patterns: Iterable[str], *, fuzzy: bool = False) -> None:
+        self._literal: dict[str, int] = {}
+        self._any = self._star = self._loose = self._folders = self._ends = 0
+        self._fuzzy = fuzzy
+        starts = position = 0
+        for pattern in patterns:
+            if len(pattern) > MAX_PATTERN:
+                raise ValueError("pattern is too long")
+            text = fold(pattern) if fuzzy else pattern
+            # "/**" at the end also matches the folder itself.
+            whole = [text, text[:-3]] if text.endswith("/**") and len(text) > 3 else [text]
+            for part in whole:
+                starts |= 1 << position
+                for token in _tokens(part):
+                    self._add(token, 1 << position)
+                    position += 1
+                self._ends |= 1 << position
+                position += 1
+        self._optional = self._star | self._loose
+        self.start = starts | (starts & self._optional) << 1
+
+    def _add(self, token: object, bit: int) -> None:
+        if token is _GLOBSTAR:
+            self._loose |= bit
+        elif token is _FOLDERS:
+            self._loose |= bit
+            self._folders |= bit
+        elif token is _STAR:
+            self._star |= bit
+        elif token is _ANY:
+            self._any |= bit
+        else:
+            self._literal[str(token)] = self._literal.get(str(token), 0) | bit
+
+    def feed(self, states: int, text: str) -> int:
+        for char in fold(text) if self._fuzzy else text:
+            if not states:
+                return 0
+            step = states & self._literal.get(char, 0)
+            stay = states & self._loose
             if char == "/":
-                step |= states & self.folders
+                step |= states & self._folders
             else:
-                step |= states & self.any
-                stay |= states & self.star
+                step |= states & self._any
+                stay |= states & self._star
             # "/**/" may only be skipped before it has taken any text, so its skip is not added
             # again here: a text such as "/xy" must not match "/**/y".
             moved = step << 1
             states = moved | stay
-            states |= (states & (self.optional & ~self.folders)) << 1
-            states |= (moved & self.folders) << 1
-            if not states:
-                return False
-        return bool(states & self.end)
+            states |= (states & (self._optional & ~self._folders)) << 1
+            states |= (moved & self._folders) << 1
+        return states
+
+    def accepts(self, states: int) -> bool:
+        return bool(states & self._ends)
+
+    def matches(self, text: str) -> bool:
+        return self.accepts(self.feed(self.start, text))
 
 
 @lru_cache(maxsize=4096)
-def _matchers(pattern: str) -> tuple[_Matcher, ...]:
-    if len(pattern) > MAX_PATTERN:
-        raise ValueError("pattern is too long")
-    out = [_Matcher(pattern)]
-    if pattern.endswith("/**") and len(pattern) > 3:
-        out.append(_Matcher(pattern[:-3]))
-    return tuple(out)
+def _single(pattern: str, fuzzy: bool) -> PatternSet:
+    return PatternSet((pattern,), fuzzy=fuzzy)
 
 
 def matches(pattern: str, text: str, *, fuzzy: bool = False) -> bool:
-    if fuzzy:
-        pattern, text = fold(pattern), fold(text)
-    return any(m.match(text) for m in _matchers(pattern))
+    return _single(pattern, fuzzy).matches(text)
 
 
 def matches_any(patterns: list[str] | tuple[str, ...], text: str, *, fuzzy: bool = False) -> bool:

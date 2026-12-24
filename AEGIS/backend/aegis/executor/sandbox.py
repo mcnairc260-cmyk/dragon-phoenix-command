@@ -23,7 +23,7 @@ from typing import Any
 from aegis.settings import ExecutorSettings
 
 from .errors import AdapterError
-from .workspace import sandbox_user
+from .workspace import Hidden, sandbox_user
 
 LABEL = "aegis.sandbox"
 START_SECONDS = 20
@@ -112,6 +112,7 @@ class Sandbox:
         labels: dict[str, str],
         workspace: Path | None,
         read_only: bool = False,
+        hidden: Hidden | None = None,
         stdin: bool = False,
         image: str | None = None,
     ) -> list[str]:
@@ -175,6 +176,10 @@ class Sandbox:
             command += ["--label", f"{LABEL}.{key}={value}"]
         if workspace is not None:
             command += ["--mount", self._mount(workspace, read_only)]
+            for path in hidden.files if hidden else ():
+                command += ["--mount", _cover("type=bind,src=/dev/null", path)]
+            for path in hidden.folders if hidden else ():
+                command += ["--mount", _cover("type=tmpfs,tmpfs-size=4096,tmpfs-mode=0555", path)]
         if stdin:
             command.append("--interactive")
         # The inner clock works even when the executor itself stops.
@@ -208,6 +213,7 @@ class Sandbox:
         labels: dict[str, str],
         stdin: bytes | None = None,
         read_only: bool = False,
+        hidden: Hidden | None = None,
     ) -> Output:
         command = self.command(
             argv,
@@ -216,6 +222,7 @@ class Sandbox:
             labels=labels,
             workspace=workspace,
             read_only=read_only,
+            hidden=hidden,
             stdin=stdin is not None,
         )
         started = time.monotonic()
@@ -306,3 +313,9 @@ class Sandbox:
         except (OSError, subprocess.TimeoutExpired):
             return 0, -1
         return len(ids) - len(left), len(left)
+
+
+def _cover(kind: str, path: str) -> str:
+    """Lay something empty over a file or folder. The source is fixed; only the place is not."""
+    place = f"dst=/workspace/{path}".replace('"', '""')
+    return f'{kind},"{place}",readonly'

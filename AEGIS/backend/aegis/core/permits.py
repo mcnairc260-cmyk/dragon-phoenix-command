@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .canonical import content_hash
 from .signing import PURPOSE_CONTROL, PURPOSE_PERMIT, PURPOSE_RESULT, sign, verify
+from .visibility import VisibleFiles
 
 PERMIT_SECONDS = 30
 CLOCK_SKEW = 5
@@ -67,6 +68,8 @@ class Permit(Message):
     max_output_bytes: int = Field(ge=1, le=1_000_000)
     precondition: Precondition | None = None
     mcp: McpTarget | None = None
+    files: VisibleFiles | None = None
+    """What a command, git or an MCP server can see in the workspace. None: everything."""
 
 
 class Control(Message):

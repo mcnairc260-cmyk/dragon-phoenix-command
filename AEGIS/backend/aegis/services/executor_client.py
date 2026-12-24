@@ -23,6 +23,7 @@ from aegis.core.permits import (
     params_hash,
     seal,
 )
+from aegis.core.visibility import VisibleFiles
 from aegis.errors import AegisError
 
 
@@ -87,6 +88,7 @@ class ExecutorClient:
         max_output_bytes: int,
         precondition: Precondition | None = None,
         mcp: McpTarget | None = None,
+        files: VisibleFiles | None = None,
     ) -> Permit:
         now = time.time()
         return Permit(
@@ -103,6 +105,7 @@ class ExecutorClient:
             max_output_bytes=max_output_bytes,
             precondition=precondition,
             mcp=mcp,
+            files=files,
         )
 
     def execute(self, permit: Permit, params: dict[str, Any]) -> Result:

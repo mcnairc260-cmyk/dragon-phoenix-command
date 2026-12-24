@@ -241,7 +241,7 @@ def _points(
             35 if injection.severity.rank >= Severity.HIGH.rank else 18,
             injection.message,
         )
-    elif SessionFlag.INJECTION_SUSPECTED in facts.flags and (spec.side_effect or spec.outbound):
+    elif SessionFlag.INJECTION_SUSPECTED in facts.flags and (action.side_effect or spec.outbound):
         yield (
             Factor.PROMPT_INJECTION,
             4 if action.type == "llm.invoke" else 22,

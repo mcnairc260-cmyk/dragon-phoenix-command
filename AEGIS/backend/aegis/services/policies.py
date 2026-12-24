@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 
 from aegis.core.canonical import canonical_text, content_hash
 from aegis.core.defaults import BASELINE, BASELINE_NAME, TEMPLATES
-from aegis.core.policy import Limits, LoadedPolicy, Outcome, PolicyDocument, Sensitivity
-from aegis.db.models import Agent, AgentPolicy, Policy, PolicyVersion, utcnow
+from aegis.core.policy import Limits, LoadedPolicy, Outcome, PolicyDocument
+from aegis.db.models import Agent, AgentPolicy, Policy, PolicyVersion
 from aegis.errors import AegisError, ConflictError, NotFoundError
 from aegis.services.audit import SYSTEM, Actor, AuditLog
 
@@ -263,7 +263,3 @@ def seed(session: Session, audit: AuditLog) -> None:
         )
         for name, (description, document) in TEMPLATES.items():
             create(session, audit, SYSTEM, name=name, description=description, document=document)
-
-
-SENSITIVITY_LEVELS = [s.value for s in Sensitivity]
-__all__ = ["add_version", "archive", "assign", "create", "load", "policies_for", "seed", "utcnow"]

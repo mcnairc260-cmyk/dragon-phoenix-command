@@ -18,7 +18,7 @@ from .errors import AdapterError
 from .operation import Operation
 from .providers import Provider
 from .sandbox import Output, Sandbox
-from .workspace import Workspace
+from .workspace import Hidden, Workspace
 
 
 @dataclass
@@ -94,8 +94,17 @@ def email_draft(job: Job) -> Outcome:
 # --- Commands in the sandbox
 
 
+def _hidden(job: Job) -> Hidden:
+    return job.workspace.hidden(job.permit.files) if job.permit.files else Hidden()
+
+
 def _run(
-    job: Job, argv: list[str], *, stdin: bytes | None = None, read_only: bool = False
+    job: Job,
+    argv: list[str],
+    *,
+    stdin: bytes | None = None,
+    read_only: bool = False,
+    hidden: Hidden | None = None,
 ) -> Output:
     job.workspace.check_space()
     if job.operation.cancelled.is_set():
@@ -110,18 +119,21 @@ def _run(
         labels={"action": job.permit.action_id, "agent": job.permit.agent_id},
         stdin=stdin,
         read_only=read_only,
+        hidden=hidden,
     )
     if output.timed_out:
         raise AdapterError("TIMED_OUT", f"The command ran longer than {job.timeout} seconds.")
     return output
 
 
-def _command_outcome(output: Output) -> Outcome:
+def _command_outcome(output: Output, hidden: Hidden) -> Outcome:
     outcome = Outcome(
         {
             "exit_code": output.exit_code,
             "stdout": _text(output.stdout),
             "stderr": _text(output.stderr),
+            # The agent must know that an empty file can be a covered file.
+            **({"hidden_files": hidden.count} if hidden.count else {}),
         },
         exit_code=output.exit_code,
         truncated=output.truncated,
@@ -138,7 +150,9 @@ def _command_outcome(output: Output) -> Outcome:
 
 
 def shell_exec(job: Job) -> Outcome:
-    return _command_outcome(_run(job, list(job.params["argv"])))
+    hidden = _hidden(job)
+    output = _run(job, list(job.params["argv"]), read_only=not job.params["writes"], hidden=hidden)
+    return _command_outcome(output, hidden)
 
 
 _GIT = [
@@ -187,11 +201,20 @@ def git_run(job: Job) -> Outcome:
             job.params.get("message") or "Change by an AEGIS agent",
         ],
     }[operation]
-    if operation != "init" and paths:
+    hidden = _hidden(job)
+    covered = [*hidden.files, *hidden.folders] if operation in {"status", "diff", "add"} else []
+    if operation != "init" and (paths or covered):
         # Everything after -- is a path. ``literal`` turns off the special git path words.
-        options = [*options, "--", *(f":(literal){p}" for p in paths)]
+        # A covered file looks empty. Git must not take that for a change.
+        options = [
+            *options,
+            "--",
+            *(f":(literal){p}" for p in paths or ["."]),
+            *(f":(exclude,literal){p}" for p in covered),
+        ]
     read_only = operation in {"status", "log", "diff"}
-    return _command_outcome(_run(job, [*_GIT, *options], read_only=read_only))
+    output = _run(job, [*_GIT, *options], read_only=read_only, hidden=hidden)
+    return _command_outcome(output, hidden)
 
 
 def _database(job: Job, mode: str) -> Outcome:
@@ -295,6 +318,7 @@ def mcp_command(
     workspace: Workspace | None,
     timeout: int,
     labels: dict[str, str],
+    hidden: Hidden | None = None,
 ) -> list[str]:
     return sandbox.command(
         target.argv,
@@ -305,6 +329,7 @@ def mcp_command(
         image=target.image,
         workspace=workspace.path if workspace and target.workspace_access != "none" else None,
         read_only=target.workspace_access != "write",
+        hidden=hidden,
     )
 
 
@@ -315,6 +340,7 @@ def mcp_call(job: Job) -> Outcome:
             "MCP_NOT_REGISTERED", "This MCP server is not registered.", started=False
         )
     name = job.sandbox.container_name(job.permit.action_id)
+    hidden = _hidden(job) if target.workspace_access != "none" else None
     job.operation.on_cancel(lambda: job.sandbox.kill(job.permit.action_id))
     try:
         data = mcp_client.call_tool(
@@ -325,6 +351,7 @@ def mcp_call(job: Job) -> Outcome:
                 job.workspace,
                 job.timeout,
                 {"action": job.permit.action_id, "agent": job.permit.agent_id},
+                hidden,
             ),
             job.sandbox.environment,
             limit=job.permit.max_output_bytes * 2 + 1_000_000,

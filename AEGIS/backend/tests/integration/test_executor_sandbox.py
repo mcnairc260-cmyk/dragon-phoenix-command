@@ -12,6 +12,8 @@ from typing import Any
 import pytest
 
 from aegis.core.permits import McpTarget
+from aegis.core.policy import Sensitivity
+from aegis.core.visibility import FileRule, VisibleFiles
 from aegis.services.executor_client import ExecutorOrderError
 
 from .conftest import ExecutorRig, make_rig, needs_docker
@@ -24,7 +26,8 @@ DEMO_MCP = ["python3", "-I", "/opt/aegis/demo_mcp_server.py"]
 def python(rig: ExecutorRig, code: str, **fields: Any) -> Any:
     """Put a program in the workspace and run it. That is what an attacker with write rights does."""
     (rig.folder / "p.py").write_text(code)
-    return rig.run("shell.exec", {"argv": ["python3", "p.py"], "timeout_seconds": 20}, **fields)
+    params = {"argv": ["python3", "p.py"], "writes": True, "timeout_seconds": 20}
+    return rig.run("shell.exec", params, **fields)
 
 
 class TestWalls:
@@ -95,6 +98,147 @@ print(json.dumps({
             {"argv": ["find", "/", "-name", "private.txt", "-not", "-path", "/proc/*"]},
         )
         assert "private.txt" not in result.data["stdout"]
+
+
+class TestHiddenFiles:
+    """A rule about files also holds for commands, git and MCP servers."""
+
+    RULES = VisibleFiles(
+        permitted=("**",),
+        show=(FileRule(paths=("workspace:/**",)),),
+        hide=(
+            FileRule(paths=("workspace:/**/.env", "workspace:/**/*.key", "workspace:/**/.ssh/**")),
+            FileRule(paths=("workspace:/**",), at_least=Sensitivity.RESTRICTED),
+        ),
+        levels=(("workspace:/**/secrets/**", Sensitivity.RESTRICTED),),
+    )
+
+    @pytest.fixture
+    def full(self, rig: ExecutorRig) -> ExecutorRig:
+        for name in (
+            "open.txt",
+            ".env",
+            "app/.ENV",
+            'odd, "name".key',
+            "app/open.txt",
+            ".ssh/config",
+            ".ssh/keys/one",
+            "app/secrets/db/password",
+            "app/secrets/readme",
+        ):
+            path = rig.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"TOP {name}\n")
+        (rig.folder / "link").symlink_to(".env")
+        return rig
+
+    def test_commands_cannot_read_them(self, full: ExecutorRig) -> None:
+        result = full.run("shell.exec", {"argv": ["grep", "-rh", "TOP", "."]}, files=self.RULES)
+        assert sorted(result.data["stdout"].splitlines()) == ["TOP app/open.txt", "TOP open.txt"]
+        assert result.data["hidden_files"] == 7
+        for path in (".env", "app/.ENV", 'odd, "name".key', "link", "/workspace/.env"):
+            seen = full.run("shell.exec", {"argv": ["cat", path]}, files=self.RULES)
+            assert (seen.status, seen.data["stdout"]) == ("SUCCEEDED", ""), path
+
+    def test_a_program_with_write_access_cannot_open_them(self, full: ExecutorRig) -> None:
+        code = """
+import os, pathlib
+def attempt(name, f):
+    try: f(); print(name, "done")
+    except OSError as e: print(name, "blocked")
+attempt("move", lambda: os.rename(".env", "x"))
+attempt("hard link", lambda: os.link(".env", "y"))
+attempt("delete", lambda: os.unlink(".env"))
+pathlib.Path(".env").write_text("this goes nowhere")
+attempt("folder", lambda: pathlib.Path(".ssh/new").write_text("changed"))
+print(pathlib.Path(".env").read_text() == "", os.listdir(".ssh"), os.listdir("app/secrets"))
+"""
+        result = python(full, code, files=self.RULES)
+        lines = result.data["stdout"].splitlines()
+        assert lines == [
+            "move blocked",
+            "hard link blocked",
+            "delete blocked",
+            "folder blocked",
+            "True [] []",
+        ], result
+        assert (full.folder / ".env").read_text() == "TOP .env\n"
+        assert (full.folder / ".ssh" / "keys" / "one").exists()
+
+    def test_git_does_not_take_a_covered_file_for_a_change(self, full: ExecutorRig) -> None:
+        full.run("git.run", {"operation": "init"})
+        first = full.run("git.run", {"operation": "add", "paths": ["."]}, files=self.RULES)
+        assert first.status == "SUCCEEDED", first
+        status = full.run("git.run", {"operation": "status"}, files=self.RULES).data["stdout"]
+        assert "A  open.txt" in status
+        assert ".env" not in status
+        assert ".ssh" not in status
+        # Even a file that git knows already does not look changed or deleted.
+        full.run("git.run", {"operation": "add", "paths": [".env", ".ssh"]})
+        full.run("git.run", {"operation": "commit", "message": "all"})
+        again = full.run("git.run", {"operation": "status"}, files=self.RULES).data["stdout"]
+        assert ".env" not in again
+        assert ".ssh" not in again
+        assert full.run("git.run", {"operation": "diff"}, files=self.RULES).data["stdout"] == ""
+
+    def test_an_mcp_server_cannot_read_them(self, full: ExecutorRig) -> None:
+        listing = ["sh", "-c", "cat /workspace/.env /workspace/open.txt >&1; exit 3"]
+        command = full.executor.sandbox.command(
+            listing,
+            name="aegis-test-hidden",
+            timeout=20,
+            labels={},
+            workspace=full.folder,
+            read_only=True,
+            hidden=full.executor.workspace(full.agent_id).hidden(self.RULES),
+        )
+        done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+        assert done.stdout == "TOP open.txt\n", done
+
+    def test_nothing_runs_when_not_everything_can_be_covered(self, rig: ExecutorRig) -> None:
+        for number in range(201):
+            (rig.folder / f"{number}.key").write_text("x")
+        result = rig.run("shell.exec", {"argv": ["ls"]}, files=self.RULES)
+        assert (result.error_code, result.started) == ("TOO_MANY_HIDDEN_FILES", False)
+        for path in rig.folder.glob("*.key"):
+            path.unlink()
+        (rig.folder / "a\nb.key").write_text("x")
+        result = rig.run("shell.exec", {"argv": ["ls"]}, files=self.RULES)
+        assert (result.error_code, result.started) == ("FILE_NAME_UNSAFE", False)
+
+    def test_many_hidden_files_in_one_folder_are_no_problem(self, rig: ExecutorRig) -> None:
+        folder = rig.folder / "secrets"
+        folder.mkdir()
+        for number in range(3000):
+            (folder / f"{number}.txt").write_text("x")
+        began = time.monotonic()
+        result = rig.run("shell.exec", {"argv": ["ls", "-A", "secrets"]}, files=self.RULES)
+        assert (result.data["stdout"], result.data["hidden_files"]) == ("", 3000)
+        assert time.monotonic() - began < 10
+
+    def test_a_folder_with_an_open_file_stays_open(self, rig: ExecutorRig) -> None:
+        rules = VisibleFiles(
+            permitted=("**",), show=(FileRule(paths=("workspace:/docs/a/**",)),), hide=()
+        )
+        for name in ("docs/a/x.txt", "docs/b/y.txt", "docs/z.txt", "src/deep/er/q.py"):
+            (rig.folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (rig.folder / name).write_text(name)
+        found = rig.executor.workspace(rig.agent_id).hidden(rules)
+        assert (found.files, found.folders, found.count) == (("docs/z.txt",), ("docs/b", "src"), 3)
+
+
+class TestReadOnlyCommands:
+    def test_a_command_cannot_write_without_asking(self, rig: ExecutorRig) -> None:
+        (rig.folder / "a.txt").write_text("b\na\n")
+        (rig.folder / "a.txt").chmod(0o666)
+        for argv in (["sort", "-o", "a.txt", "a.txt"], ["touch", "new"], ["rm", "a.txt"]):
+            result = rig.run("shell.exec", {"argv": argv})
+            assert result.status == "FAILED", result
+            assert "Read-only file system" in result.data["stderr"]
+        assert (rig.folder / "a.txt").read_text() == "b\na\n"
+        done = rig.run("shell.exec", {"argv": ["sort", "-o", "a.txt", "a.txt"], "writes": True})
+        assert done.status == "SUCCEEDED"
+        assert (rig.folder / "a.txt").read_text() == "a\nb\n"
 
 
 class TestLimits:

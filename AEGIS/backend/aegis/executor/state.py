@@ -18,16 +18,22 @@ class StopSwitch:
         self._file = folder / "stop-switch.json"
         self._lock = Lock()
         folder.mkdir(parents=True, exist_ok=True)
+        self.direct = False
+        """The last stop came without a number from the database. The control plane must take it over."""
         self.halted, self.epoch, self.reason = self._load()
 
     def _load(self) -> tuple[bool, int, str]:
         try:
             data = json.loads(self._file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise TypeError("the stop file is not an object")
+            self.direct = bool(data.get("direct", False))
             return bool(data["halted"]), int(data["epoch"]), str(data.get("reason", ""))
         except FileNotFoundError:
             return False, 0, ""
         except (OSError, ValueError, KeyError, TypeError):
             # A damaged file must never turn the switch off.
+            self.direct = True
             return True, 0, "The stop file is damaged."
 
     def _save(self) -> None:
@@ -38,6 +44,7 @@ class StopSwitch:
                     "halted": self.halted,
                     "epoch": self.epoch,
                     "reason": self.reason,
+                    "direct": self.direct,
                     "at": time.time(),
                 },
                 file,
@@ -48,16 +55,18 @@ class StopSwitch:
 
     def halt(self, epoch: int | None, reason: str) -> None:
         with self._lock:
-            self.halted, self.reason = True, reason
+            self.halted, self.reason, self.direct = True, reason, epoch is None
             self.epoch = max(self.epoch, epoch or 0)
             self._save()
 
     def resume(self, epoch: int) -> bool:
         """Only a newer epoch can turn the switch off, so an old message cannot be used again."""
         with self._lock:
+            if epoch == self.epoch and not self.halted:
+                return True
             if epoch <= self.epoch:
                 return False
-            self.halted, self.epoch, self.reason = False, epoch, ""
+            self.halted, self.epoch, self.reason, self.direct = False, epoch, "", False
             self._save()
             return True
 

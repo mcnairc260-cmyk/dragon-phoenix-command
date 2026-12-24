@@ -69,6 +69,11 @@ class ResolvedAction:
     def type(self) -> str:
         return self.parsed.type
 
+    @property
+    def side_effect(self) -> bool:
+        """Can this exact action change something? A command without write access cannot."""
+        return bool(self.facts.get("writes", self.parsed.spec.side_effect))
+
 
 # --- Paths ----------------------------------------------------------------------------------
 
@@ -445,6 +450,7 @@ def resolve(parsed: ParsedAction) -> ResolvedAction:
             (f"command:{_label(name)}",),
             tuple(command_violations(p.argv)),
             command=name,
+            facts={"writes": p.writes},
         )
 
     if isinstance(p, HttpRequestParams):
@@ -477,7 +483,13 @@ def resolve(parsed: ParsedAction) -> ResolvedAction:
         params["paths"] = clean
         if p.operation == "commit" and not (p.message or "").strip():
             raise InvalidResourceError("a commit needs a message")
-        return ResolvedAction(parsed, params, (f"git:{p.operation}",), tuple(found))
+        return ResolvedAction(
+            parsed,
+            params,
+            (f"git:{p.operation}",),
+            tuple(found),
+            facts={"writes": p.operation in ("init", "add", "commit")},
+        )
 
     if isinstance(p, EmailDraftParams | EmailSendParams):
         recipients = sorted({a.lower() for a in p.to})

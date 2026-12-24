@@ -101,6 +101,7 @@ def upgrade() -> None:
         sa.Column("mode", sa.String(length=16), nullable=False),
         sa.Column("status", sa.String(length=16), nullable=False),
         sa.Column("status_reason", sa.Text(), nullable=False),
+        sa.Column("status_changed_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("authorized_actions", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("permitted_resources", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("limits", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
@@ -387,6 +388,7 @@ def upgrade() -> None:
         ),
     )
     op.create_index("ix_actions_agent_created", "actions", ["agent_id", "created_at"], unique=False)
+    op.create_index("ix_actions_agent_type", "actions", ["agent_id", "action_type"], unique=False)
     op.create_index(op.f("ix_actions_correlation_id"), "actions", ["correlation_id"], unique=False)
     op.create_index("ix_actions_created", "actions", ["created_at"], unique=False)
     op.create_index(
@@ -554,7 +556,7 @@ def upgrade() -> None:
 # The app role can add rows to these tables, but it cannot change or remove them.
 APPEND_ONLY = ("audit_events", "policy_versions")
 # The app role can remove rows only from these tables.
-MAY_DELETE = ("agent_policies", "action_outputs", "budgets")
+MAY_DELETE = ("action_outputs", "agent_policies", "user_sessions")
 
 
 def _protect_history() -> None:

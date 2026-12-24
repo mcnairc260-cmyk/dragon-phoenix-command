@@ -118,6 +118,7 @@ class Agent(Base):
     """OBSERVED agents only report what they did. AEGIS cannot stop them."""
     status: Mapped[str] = mapped_column(String(16), default="ACTIVE")
     status_reason: Mapped[str] = mapped_column(Text, default="")
+    status_changed_at: Mapped[datetime] = mapped_column(default=utcnow)
     authorized_actions: Mapped[list[str]] = mapped_column(default=list)
     permitted_resources: Mapped[list[str]] = mapped_column(default=list)
     limits: Mapped[dict[str, Any]] = mapped_column(default=dict)
@@ -228,6 +229,7 @@ class Action(Base):
         UniqueConstraint("agent_id", "idempotency_key"),
         Index("ix_actions_agent_created", "agent_id", "created_at"),
         Index("ix_actions_created", "created_at"),
+        Index("ix_actions_agent_type", "agent_id", "action_type"),
         Index(
             "ix_actions_open",
             "status",

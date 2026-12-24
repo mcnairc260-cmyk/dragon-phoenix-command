@@ -35,10 +35,15 @@ class Operation:
                 hook()
 
 
+MEMORY_SECONDS = 600
+"""How long a stop order is remembered. Permits live much shorter than this."""
+
+
 class Operations:
     def __init__(self, limit: int) -> None:
         self._limit = limit
         self._running: dict[str, Operation] = {}
+        self._stopped: dict[str, float] = {}
         self._lock = Lock()
 
     def add(self, operation: Operation) -> bool:
@@ -55,6 +60,27 @@ class Operations:
     def all(self) -> list[Operation]:
         with self._lock:
             return list(self._running.values())
+
+    def remember_stop(self, targets: list[str | None], issued_at: float) -> None:
+        """Refuse all older permits for these actions, sessions or agents.
+
+        A permit can still be on its way when the stop order arrives. Without this memory it would
+        start after the stop.
+        """
+        with self._lock:
+            self._stopped = {
+                t: at for t, at in self._stopped.items() if at > issued_at - MEMORY_SECONDS
+            }
+            for target in targets:
+                if target:
+                    self._stopped[target] = max(issued_at, self._stopped.get(target, 0.0))
+
+    def stopped_since(self, operation: Operation, issued_at: float) -> bool:
+        with self._lock:
+            return any(
+                self._stopped.get(target, 0.0) >= issued_at
+                for target in (operation.action_id, operation.session_id, operation.agent_id)
+            )
 
     def cancel(
         self,

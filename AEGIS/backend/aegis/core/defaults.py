@@ -96,6 +96,7 @@ BASELINE = PolicyDocument.model_validate(
             "max_depth": 5,
             "max_identical_actions": 10,
             "max_execution_seconds": 60,
+            "max_model_seconds": 300,
             "max_output_bytes": 200_000,
             "max_write_bytes": 1_000_000,
             "max_violations": 5,
@@ -143,6 +144,24 @@ READ_ONLY = PolicyDocument.model_validate(
     }
 )
 
+_READ_COMMANDS = [
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "sort",
+    "uniq",
+    "diff",
+    "echo",
+    "pwd",
+    "date",
+    "sha256sum",
+    "stat",
+    "file",
+]
+
 WORKSPACE_DEVELOPER = PolicyDocument.model_validate(
     {
         "rules": [
@@ -183,29 +202,18 @@ WORKSPACE_DEVELOPER = PolicyDocument.model_validate(
                 "reason": "AEGIS cannot bring back a deleted file.",
             },
             {
-                "id": "safe-commands",
+                "id": "read-commands",
                 "effect": "ALLOW",
                 "actions": ["shell.exec"],
-                "when": {
-                    "commands": [
-                        "ls",
-                        "cat",
-                        "head",
-                        "tail",
-                        "wc",
-                        "grep",
-                        "sort",
-                        "uniq",
-                        "diff",
-                        "echo",
-                        "pwd",
-                        "date",
-                        "sha256sum",
-                        "stat",
-                        "file",
-                    ]
-                },
-                "reason": "This command only reads files.",
+                "when": {"commands": _READ_COMMANDS, "side_effect": False},
+                "reason": "The workspace is read-only for this command.",
+            },
+            {
+                "id": "ask-before-changes",
+                "effect": "REQUIRE_APPROVAL",
+                "actions": ["shell.exec"],
+                "when": {"commands": _READ_COMMANDS, "side_effect": True},
+                "reason": "The command asks to change files.",
             },
             {
                 "id": "ask-before-code",

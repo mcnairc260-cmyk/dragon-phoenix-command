@@ -155,6 +155,8 @@ class Executor:
             # either sees the action and ends it, or the action sees the stop.
             if reason := self.switch.accepts(permit.epoch):
                 return refuse("STOPPED", reason)
+            if self.operations.stopped_since(operation, permit.issued_at):
+                return refuse("STOPPED", "An operator stopped this agent, session or action.")
             return self._run(operation, permit, action, adapter, began)
         finally:
             self.operations.remove(operation)
@@ -257,6 +259,9 @@ class Executor:
             case "kill":
                 if not (order.action_id or order.session_id or order.agent_id):
                     raise AdapterError("ORDER_INVALID", "The order names no target.")
+                self.operations.remember_stop(
+                    [order.action_id, order.session_id, order.agent_id], order.issued_at
+                )
                 return {
                     "cancelled": self.operations.cancel(
                         action_id=order.action_id,
@@ -293,6 +298,8 @@ class Executor:
         return {
             "halted": self.switch.halted,
             "epoch": self.switch.epoch,
+            "direct": self.switch.direct,
+            "reason": self.switch.reason,
             "started_at": self.started_at,
             "sandbox_ok": problem is None,
             "sandbox_problem": problem,

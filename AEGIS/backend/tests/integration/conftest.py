@@ -21,6 +21,9 @@ from aegis.executor.app import Executor, create_app
 from aegis.services.executor_client import ExecutorClient
 from aegis.settings import ExecutorSettings
 
+from .control import ControlRig, Link, make_app, make_settings
+from .postgres import Server
+
 
 def docker_works() -> bool:
     try:
@@ -78,6 +81,18 @@ class ExecutorRig:
         )
 
 
+def forward(http: TestClient, request: httpx.Request) -> httpx.Response:
+    answer = http.request(
+        request.method,
+        str(request.url),
+        content=request.content,
+        headers={"content-type": "application/json"},
+    )
+    return httpx.Response(
+        answer.status_code, content=answer.content, headers={"content-type": "application/json"}
+    )
+
+
 def make_rig(tmp_path: Path, **settings: Any) -> ExecutorRig:
     key = secrets.token_hex(32)
     values = ExecutorSettings(
@@ -88,20 +103,7 @@ def make_rig(tmp_path: Path, **settings: Any) -> ExecutorRig:
     )
     app = create_app(values)
     http = TestClient(app)
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(
-            (
-                r := http.request(
-                    request.method,
-                    str(request.url),
-                    content=request.content,
-                    headers={"content-type": "application/json"},
-                )
-            ).status_code,
-            content=r.content,
-            headers={"content-type": "application/json"},
-        )
-    )
+    transport = httpx.MockTransport(lambda request: forward(http, request))
     client = ExecutorClient("http://executor", key.encode(), transport)
     return ExecutorRig(values, app.state.executor, http, client)
 
@@ -111,3 +113,27 @@ def rig(tmp_path: Path) -> Iterator[ExecutorRig]:
     rig = make_rig(tmp_path)
     with rig.http:
         yield rig
+
+
+# --- The control plane
+
+
+@pytest.fixture(scope="session")
+def postgres() -> Iterator[Server]:
+    if not Server.available():
+        pytest.skip("needs PostgreSQL")
+    server = Server()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def control(postgres: Server, rig: ExecutorRig, tmp_path: Path) -> Iterator[ControlRig]:
+    """The whole system in one process. Only the browser and the wires are missing."""
+    database = postgres.new()
+    link = Link(lambda request: forward(rig.http, request))
+    key = rig.settings.executor_key.get_secret_value()
+    app = make_app(make_settings(postgres, database, tmp_path, key), link)
+    with TestClient(app):
+        yield ControlRig(app, link, postgres, database, tmp_path, rig.executor)
+    postgres.drop(database)

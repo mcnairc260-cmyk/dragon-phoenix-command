@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from aegis.core.canonical import canonical_text
@@ -30,6 +30,7 @@ from aegis.db.session import lock_audit
 
 FIRST_LINK = "0" * 64
 MAX_PROBLEMS = 50
+_WAITING = "aegis_audit_records"
 
 
 @dataclass(frozen=True)
@@ -101,18 +102,14 @@ class AuditLog:
         error: str | None = None,
         details: Mapping[str, Any] | None = None,
         is_demo: bool = False,
-    ) -> AuditEvent:
-        """Add one record. The record is saved together with the change that it describes."""
-        lock_audit(session)
-        last = session.execute(
-            select(AuditEvent.seq, AuditEvent.hash).order_by(AuditEvent.seq.desc()).limit(1)
-        ).first()
-        seq, prev_hash = (last.seq + 1, last.hash) if last else (1, FIRST_LINK)
-        now = utcnow()
+    ) -> None:
+        """Add one record. The record is saved together with the change that it describes.
+
+        The record waits until the end of the transaction. All writers share one lock for the
+        chain. When everybody takes it last, two transactions can never wait for each other, and
+        the chain is locked only for a very short time.
+        """
         payload = {
-            "seq": seq,
-            "id": new_id(),
-            "time": now.isoformat(),
             "event_type": event_type,
             "actor_type": actor.kind,
             "actor": redact_text(shorten(actor.name, 100)),
@@ -134,19 +131,40 @@ class AuditLog:
             "details": sanitize(details, max_text=1000) if details else {},
             "is_demo": is_demo,
         }
-        text = canonical_text(payload)
-        row = AuditEvent(
-            seq=seq,
-            id=payload["id"],
-            occurred_at=now,
-            payload=text,
-            prev_hash=prev_hash,
-            hash=self._link(seq, prev_hash, text),
-            **{name: payload[name] for name in _COPIES},
-        )
-        session.add(row)
-        session.flush()
-        return row
+        waiting = session.info.get(_WAITING)
+        if waiting is None:
+            waiting = session.info[_WAITING] = []
+            event.listen(session, "before_commit", self._write)
+        waiting.append(payload)
+
+    def _write(self, session: Session) -> None:
+        """Link the waiting records to the chain. SQLAlchemy calls this just before the commit."""
+        waiting: list[dict[str, Any]] = session.info[_WAITING]
+        if not waiting:
+            return
+        session.flush()  # All other row locks come first.
+        lock_audit(session)
+        last = session.execute(
+            select(AuditEvent.seq, AuditEvent.hash).order_by(AuditEvent.seq.desc()).limit(1)
+        ).first()
+        seq, prev_hash = (last.seq, last.hash) if last else (0, FIRST_LINK)
+        now = utcnow()
+        for body in waiting:
+            seq += 1
+            payload = {"seq": seq, "id": new_id(), "time": now.isoformat(), **body}
+            text = canonical_text(payload)
+            row = AuditEvent(
+                seq=seq,
+                id=payload["id"],
+                occurred_at=now,
+                payload=text,
+                prev_hash=prev_hash,
+                hash=self._link(seq, prev_hash, text),
+                **{name: payload[name] for name in _COPIES},
+            )
+            session.add(row)
+            prev_hash = row.hash
+        waiting.clear()
 
     def _link(self, seq: int, prev_hash: str, payload: str) -> str:
         return sign(self._key, PURPOSE_AUDIT, {"seq": seq, "prev": prev_hash, "payload": payload})

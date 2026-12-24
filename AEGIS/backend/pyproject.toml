@@ -16,6 +16,7 @@ dependencies = [
   "mcp>=2.4,<3",
   "anthropic>=2.25,<3",
   "tzdata>=2026.1",
+  "jsonschema>=4.26",
 ]
 
 [dependency-groups]
@@ -27,6 +28,7 @@ dev = [
   "mypy>=2.5",
   "bandit>=1.9",
   "pip-audit>=2.10",
+  "types-jsonschema>=4.26.0.20261224",
 ]
 
 [build-system]

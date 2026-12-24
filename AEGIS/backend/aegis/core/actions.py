@@ -88,6 +88,8 @@ class FileDeleteParams(Params):
 
 class ShellExecParams(Params):
     argv: list[Annotated[SafeText, Field(max_length=8192)]] = Field(min_length=1, max_length=64)
+    writes: bool = False
+    """True when the command must change files. Otherwise the workspace is read-only for it."""
     timeout_seconds: int = Field(default=30, ge=1, le=300)
 
 
@@ -347,7 +349,8 @@ _SPECS = (
         destructive=False,
         reversible=False,
         adapter=True,
-        consequence="The command can read and change any file in the agent workspace.",
+        consequence="The command can read the files that the agent may read. When it asks to "
+        "write, it can also change and delete files in the agent workspace.",
         untrusted_output=True,
     ),
     ActionSpec(

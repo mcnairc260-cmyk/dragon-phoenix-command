@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,8 @@ from aegis.services.audit import Actor, AuditLog
 
 
 class Prices(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     prices: dict[str, Price] = {}
 
 
