@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import re
 import time
 
@@ -39,6 +40,23 @@ def oracle(pattern: str, text: str) -> bool:
     if pattern.endswith("/**") and len(pattern) > 3:
         options.append(build(pattern[:-3]))
     return any(re.fullmatch(o, text, re.DOTALL) for o in options)
+
+
+def test_every_short_pattern_and_text() -> None:
+    def words(letters: str, longest: int) -> list[str]:
+        return [
+            "".join(w)
+            for size in range(longest + 1)
+            for w in itertools.product(letters, repeat=size)
+        ]
+
+    wrong = [
+        (pattern, text)
+        for pattern in words("a/*", 5)
+        for text in words("a/", 5)
+        if matches(pattern, text) != oracle(pattern, text)
+    ]
+    assert wrong == []
 
 
 @settings(max_examples=1500)

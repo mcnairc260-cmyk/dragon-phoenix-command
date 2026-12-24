@@ -1,0 +1,13 @@
+[project]
+name = "aegis-sdk"
+version = "0.1.0"
+description = "Client for AEGIS: the agent asks, AEGIS decides, AEGIS acts."
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.28"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["aegis_sdk"]

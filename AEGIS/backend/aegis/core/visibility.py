@@ -34,6 +34,9 @@ class FileRule(_Model):
     paths: tuple[str, ...]
     at_least: Sensitivity | None = None
     at_most: Sensitivity | None = None
+    any_spelling: bool = False
+    """Also match ``Docs`` for ``docs``. The policy engine does this for every rule that restricts.
+    Rules that hide files always do it, whatever this field says."""
 
 
 class VisibleFiles(_Model):
@@ -73,6 +76,7 @@ def visible_files(
                 paths=tuple(rule.resources),
                 at_least=rule.when.sensitivity_at_least,
                 at_most=rule.when.sensitivity_at_most,
+                any_spelling=rule.effect is not Outcome.ALLOW,
             )
             asks = rule.effect is Outcome.REQUIRE_APPROVAL
             if rule.effect is Outcome.ALLOW or (asks and approved):
@@ -100,7 +104,9 @@ class View:
     def __init__(self, files: VisibleFiles) -> None:
         self._sets: list[PatternSet] = []
         self._permitted = self._add(files.permitted)
-        self._show = [(self._add(r.paths), r.at_least, r.at_most) for r in files.show]
+        self._show = [
+            (self._add(r.paths, fuzzy=r.any_spelling), r.at_least, r.at_most) for r in files.show
+        ]
         self._hide = [(self._add(r.paths, fuzzy=True), r.at_least, r.at_most) for r in files.hide]
         self._levels = [
             (level, self._add([p for p, at in files.levels if at is level], fuzzy=True))

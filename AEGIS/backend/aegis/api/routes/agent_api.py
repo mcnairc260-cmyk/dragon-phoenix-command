@@ -18,7 +18,6 @@ from aegis.api.deps import AgentCaller, Svc, identify_agent
 from aegis.api.services import Services
 from aegis.core.actions import ACTION_SPECS
 from aegis.db.models import Agent, AgentCredential, AgentSession, SystemState
-from aegis.errors import ConflictError
 from aegis.services import agent_sessions
 from aegis.services.gateway import Caller, Submission
 
@@ -56,6 +55,8 @@ async def who_am_i(request: Request, caller: Asking, svc: Svc) -> s.AgentMeOut:
             return s.AgentMeOut(
                 agent_id=agent.id,
                 name=agent.name,
+                provider=agent.provider,
+                model=agent.model,
                 mode=agent.mode,
                 status=agent.status,
                 authorized_actions=agent.authorized_actions,
@@ -96,11 +97,6 @@ async def start_session(
     def work() -> s.AgentSessionOut:
         with svc.db.begin() as session:
             agent, credential = _load(svc, session, caller)
-            if agent.mode != "ENFORCED":
-                raise ConflictError(
-                    "This agent is registered as OBSERVED. It can only send observations.",
-                    code="AGENT_OBSERVED",
-                )
             return _session_view(
                 agent_sessions.start(session, svc.audit, agent, credential, body.label)
             )

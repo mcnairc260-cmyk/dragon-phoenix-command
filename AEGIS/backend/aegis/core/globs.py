@@ -37,7 +37,8 @@ def _tokens(pattern: str) -> list[object]:
             if end - index == 1:
                 out.append(_STAR)
             elif at_part_start and end < len(pattern) and pattern[end] == "/":
-                out.append(_FOLDERS)
+                if not out or out[-1] is not _FOLDERS:  # "**/**/" says the same as "**/"
+                    out.append(_FOLDERS)
                 end += 1
             else:
                 out.append(_GLOBSTAR)
@@ -62,8 +63,8 @@ class PatternSet:
         "_fuzzy",
         "_literal",
         "_loose",
-        "_optional",
         "_star",
+        "_stars",
         "start",
     )
 
@@ -85,8 +86,8 @@ class PatternSet:
                     position += 1
                 self._ends |= 1 << position
                 position += 1
-        self._optional = self._star | self._loose
-        self.start = starts | (starts & self._optional) << 1
+        self._stars = (self._star | self._loose) & ~self._folders
+        self.start = self._skip(starts, starts)
 
     def _add(self, token: object, bit: int) -> None:
         if token is _GLOBSTAR:
@@ -101,6 +102,15 @@ class PatternSet:
         else:
             self._literal[str(token)] = self._literal.get(str(token), 0) | bit
 
+    def _skip(self, states: int, new: int) -> int:
+        """Wildcards can also stand for nothing, so step over them.
+
+        "**/" may only be skipped before it has taken any text (``new``): a text such as "/xy" must
+        not match "/**/y". Never more than one "**/" and then one "*" or "**" follow each other.
+        """
+        states |= (new & self._folders) << 1
+        return states | (states & self._stars) << 1
+
     def feed(self, states: int, text: str) -> int:
         for char in fold(text) if self._fuzzy else text:
             if not states:
@@ -112,12 +122,7 @@ class PatternSet:
             else:
                 step |= states & self._any
                 stay |= states & self._star
-            # "/**/" may only be skipped before it has taken any text, so its skip is not added
-            # again here: a text such as "/xy" must not match "/**/y".
-            moved = step << 1
-            states = moved | stay
-            states |= (states & (self._optional & ~self._folders)) << 1
-            states |= (moved & self._folders) << 1
+            states = self._skip(step << 1 | stay, step << 1)
         return states
 
     def accepts(self, states: int) -> bool:

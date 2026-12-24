@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from helpers import BASE, act, agent, policy, rule
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from aegis.core.defaults import BASELINE, WORKSPACE_DEVELOPER
@@ -161,6 +161,26 @@ DOCUMENTS = st.builds(
 
 
 @settings(max_examples=600, deadline=None)
+@example(  # an approval opens every file that the rule asks about, also with another spelling
+    documents=[
+        PolicyDocument.model_validate(
+            {
+                "rules": [
+                    {
+                        "id": "ask",
+                        "effect": "REQUIRE_APPROVAL",
+                        "actions": ["*"],
+                        "resources": ["workspace:/docs/**"],
+                    }
+                ]
+            }
+        )
+    ],
+    path="Docs",
+    permitted=["**"],
+    flagged=False,
+    with_baseline=False,
+)
 @given(
     documents=st.lists(DOCUMENTS, min_size=1, max_size=3),
     path=PATHS,

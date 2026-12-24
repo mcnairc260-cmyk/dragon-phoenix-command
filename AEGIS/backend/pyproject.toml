@@ -40,6 +40,7 @@ packages = ["aegis"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["../sdk/python", "../agents", "../demo"]
 addopts = "-ra --strict-markers"
 markers = [
   "docker: needs a running Docker daemon and the aegis-sandbox image",

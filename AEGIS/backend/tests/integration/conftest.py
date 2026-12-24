@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import secrets
 import subprocess
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -12,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
 from aegis.core.actions import parse_action
@@ -137,3 +140,34 @@ def control(postgres: Server, rig: ExecutorRig, tmp_path: Path) -> Iterator[Cont
     with TestClient(app):
         yield ControlRig(app, link, postgres, database, tmp_path, rig.executor)
     postgres.drop(database)
+
+
+@dataclass
+class Live(ControlRig):
+    """The same system, but the control plane listens on a real network port."""
+
+    url: str = ""
+
+
+@pytest.fixture
+def live(postgres: Server, rig: ExecutorRig, tmp_path: Path) -> Iterator[Live]:
+    database = postgres.new()
+    link = Link(lambda request: forward(rig.http, request))
+    key = rig.settings.executor_key.get_secret_value()
+    app = make_app(make_settings(postgres, database, tmp_path, key, mcp_wait_seconds=3), link)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    end = time.monotonic() + 20
+    while not server.started:
+        assert time.monotonic() < end and thread.is_alive(), "the server did not start"
+        time.sleep(0.02)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    try:
+        yield Live(
+            app, link, postgres, database, tmp_path, rig.executor, url=f"http://127.0.0.1:{port}"
+        )
+    finally:
+        server.should_exit = True
+        thread.join(15)
+        postgres.drop(database)

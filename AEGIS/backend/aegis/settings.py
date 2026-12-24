@@ -57,6 +57,9 @@ class ApiSettings(BaseSettings):
     output_minutes: int = Field(default=60, ge=1, le=1440)
     """How long an agent can fetch a full result. After that, only the short log entry stays."""
 
+    mcp_wait_seconds: int = Field(default=45, ge=0, le=280)
+    """How long a tool call over MCP waits for the decision of a person."""
+
     _split = field_validator("extra_hosts", mode="before")(split_list)
 
     @model_validator(mode="after")

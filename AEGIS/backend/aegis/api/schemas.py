@@ -786,6 +786,8 @@ class ObservationIn(In):
 class AgentMeOut(Out):
     agent_id: str
     name: str
+    provider: str
+    model: str
     mode: str
     status: str
     authorized_actions: list[str]

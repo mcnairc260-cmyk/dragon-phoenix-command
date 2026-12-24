@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from aegis import __version__
+from aegis.api.mcp_door import add_mcp
 from aegis.api.routes import accounts, activity, agent_api, agents, oversight, policies, system
 from aegis.api.services import build
 from aegis.api.ui import add_ui
@@ -130,7 +131,8 @@ def create_app(
         if background:
             svc.maintenance.start()
         try:
-            yield
+            async with door.manager.run():
+                yield
         finally:
             await anyio.to_thread.run_sync(svc.close)
 
@@ -154,6 +156,7 @@ def create_app(
         app.include_router(part.router, prefix="/api/v1")
     app.include_router(agent_api.router, prefix="/agent/v1")
     app.include_router(_probes())
+    door = add_mcp(app, svc)
     if settings.ui_dir is not None:
         add_ui(app, settings.ui_dir)
     return app

@@ -15,6 +15,7 @@ from aegis.services.audit import Actor, AuditLog
 
 MAX_OPEN = 20
 FLAG_MEMORY = timedelta(hours=1)
+REUSE_LIMIT = timedelta(hours=1)
 IDLE_LIMIT = timedelta(hours=24)
 
 
@@ -28,6 +29,11 @@ def start(
     """
     lock_agent(session, agent.id)
     session.refresh(agent)
+    if agent.mode != "ENFORCED":
+        raise ConflictError(
+            "This agent is registered as OBSERVED. It can only send observations.",
+            code="AGENT_OBSERVED",
+        )
     if session.get_one(SystemState, 1).stopped:
         raise ForbiddenError("The emergency stop is on.", code="EMERGENCY_STOP_ACTIVE")
     if agent.status != "ACTIVE":
@@ -65,6 +71,32 @@ def start(
         is_demo=agent.is_demo,
     )
     return row
+
+
+def current(
+    session: Session, audit: AuditLog, agent: Agent, credential: AgentCredential, label: str
+) -> AgentSession:
+    """The open session with this label, or a new one.
+
+    MCP clients do not know sessions. All their calls belong to one session until they are quiet
+    for an hour, so the limits of a session count for them too.
+    """
+    lock_agent(session, agent.id)
+    rows = session.scalars(
+        select(AgentSession)
+        .where(
+            AgentSession.credential_id == credential.id,
+            AgentSession.label == label,
+            AgentSession.status == "ACTIVE",
+        )
+        .order_by(AgentSession.last_activity_at.desc())
+    ).all()
+    now = utcnow()
+    if rows and rows[0].last_activity_at > now - REUSE_LIMIT:
+        return rows[0]
+    for row in rows:
+        row.status, row.ended_at, row.end_reason = "ENDED", now, "No activity for an hour."
+    return start(session, audit, agent, credential, label)
 
 
 def mine(session: Session, credential: AgentCredential, session_id: str) -> AgentSession:
