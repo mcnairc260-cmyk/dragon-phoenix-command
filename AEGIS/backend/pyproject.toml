@@ -1,0 +1,70 @@
+[project]
+name = "aegis"
+version = "0.1.0"
+description = "AEGIS: security control plane between AI agents and the tools they use"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.168,<0.169",
+  "uvicorn>=0.58,<0.59",
+  "pydantic>=2.14,<3",
+  "pydantic-settings>=2.16,<3",
+  "sqlalchemy>=2.1,<2.2",
+  "alembic>=1.20,<2",
+  "psycopg[binary]>=3.3,<4",
+  "argon2-cffi>=25.1,<26",
+  "httpx>=0.29,<0.30",
+  "mcp>=2.4,<3",
+  "anthropic>=2.25,<3",
+  "tzdata>=2026.1",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=9.2,<10",
+  "pytest-xdist>=3.8",
+  "hypothesis>=6.140",
+  "ruff>=0.17",
+  "mypy>=2.5",
+  "bandit>=1.9",
+  "pip-audit>=2.10",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["aegis"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+  "docker: needs a running Docker daemon and the aegis-sandbox image",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "C4", "SIM", "RUF"]
+ignore = [
+  "S101",   # asserts are used in tests only; checked by the per-file rule below
+  "B008",   # FastAPI Depends() in defaults is the documented pattern
+  "RUF001", # deliberate unusual characters in detection patterns
+  "RUF002",
+  "RUF003",
+  "E501",   # the formatter wraps code; long patterns stay on one line
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B018"]
+"aegis/core/detection.py" = ["S105"] # names such as SECRET_EXPOSURE are not passwords
+"aegis/core/reasons.py" = ["S105"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["aegis"]

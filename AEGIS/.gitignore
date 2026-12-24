@@ -1,0 +1,30 @@
+# Secrets never go into git
+.env
+.env.*
+!.env.example
+secrets/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+frontend/out/
+*.tsbuildinfo
+next-env.d.ts
+playwright-report/
+test-results/
+
+# Local run state
+.run/
+*.log
