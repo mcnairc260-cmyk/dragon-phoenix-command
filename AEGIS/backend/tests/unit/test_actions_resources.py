@@ -16,7 +16,7 @@ from aegis.core.actions import (
     parse_action,
 )
 from aegis.core.canonical import canonical_json
-from aegis.core.resources import InvalidResourceError, canonical_path, canonical_url
+from aegis.core.resources import InvalidResourceError, canonical_path, canonical_url, resolve
 
 
 def test_every_action_type_has_a_schema_and_a_target() -> None:
@@ -282,3 +282,18 @@ def test_shell_signs_in_arguments_stay_plain_text() -> None:
     action = act("shell.exec", argv=["echo", "$(id); rm -rf / | sh"])
     assert not action.violations
     assert action.params["argv"] == ["echo", "$(id); rm -rf / | sh"]
+
+
+@pytest.mark.parametrize("action", sorted(SAMPLES))
+def test_the_plain_form_stays_the_same(action: str) -> None:
+    """The executor resolves the action again. It must find exactly the form that was approved."""
+    first = resolve(parse_action(action, SAMPLES[action]))
+    second = resolve(parse_action(action, first.params))
+    assert second.params == first.params
+    assert second.resources == first.resources
+
+
+@pytest.mark.parametrize("path", [".", "/workspace", "a/./b//c", "a/../b", "/workspace/a b/ü"])
+def test_the_plain_path_stays_the_same(path: str) -> None:
+    first = resolve(parse_action("file.list", {"path": path}))
+    assert resolve(parse_action("file.list", first.params)).params == first.params

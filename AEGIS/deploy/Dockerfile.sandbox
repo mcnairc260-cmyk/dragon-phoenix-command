@@ -1,0 +1,12 @@
+# The box in which supervised commands run. It holds no secrets and no AEGIS program code.
+ARG BASE_IMAGE=ubuntu:24.04
+FROM ${BASE_IMAGE}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ # Programs that change the user are of no use here, so remove that right from all files.
+ && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY sandbox/ /opt/aegis/
+RUN chmod -R a+rX,go-w /opt/aegis
+USER 10001:10001
+WORKDIR /workspace
